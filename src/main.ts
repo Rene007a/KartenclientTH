@@ -19,15 +19,24 @@ import { isTauri } from "@tauri-apps/api/core";
 import {
   AntraegeLayer,
   checkForUpdate,
+  deleteLocal,
+  ERR_PASSWORD_WRONG,
+  forgetPassword,
   formatStatus,
   getDetails,
   getStatus,
-  importAntraege,
+  importFile,
+  isPasswordError,
+  pickFile,
   searchAntraege,
+  unlock,
   updateAntraege,
   type AntraegeStatus,
+  type DbState,
   type ImportProgress,
 } from "./antraege";
+import { askNewPassword, askPassword } from "./password-dialog";
+import { checkAppUpdate } from "./app-update";
 import type Feature from "ol/Feature";
 
 // ---------- Layer anlegen ----------
@@ -308,17 +317,41 @@ const importProgress = document.getElementById("antraege-progress") as HTMLProgr
 const updateBox = document.getElementById("antraege-update")!;
 const updateText = document.getElementById("antraege-update-text")!;
 const updateBtn = document.getElementById("antraege-update-btn") as HTMLButtonElement;
+const unlockBtn = document.getElementById("antraege-unlock") as HTMLButtonElement;
+const deleteBtn = document.getElementById("antraege-delete") as HTMLButtonElement;
+const forgetBtn = document.getElementById("antraege-forget") as HTMLButtonElement;
 
 const antraege = new AntraegeLayer(map, (text) => (antraegeHintEl.textContent = text));
 antraegeCheck.addEventListener("change", () => antraege.layer.setVisible(antraegeCheck.checked));
 
-function showAntraegeStatus(status: AntraegeStatus | null) {
-  antraegeStatusEl.textContent = status ? formatStatus(status) : "Noch keine Daten importiert.";
+/** Letzter bekannter Zustand der lokalen Datenbank */
+let dbState: DbState | null = null;
+
+function showDbState(state: DbState | null) {
+  dbState = state;
+  const status = state?.zustand === "bereit" ? state.status : null;
+
+  antraegeStatusEl.textContent = !state
+    ? "Nur in der Desktop-App verfügbar."
+    : state.zustand === "keine"
+      ? "Noch keine Daten importiert."
+      : state.zustand === "unverschluesselt"
+        ? "⚠ Die lokalen Antragsdaten sind noch unverschlüsselt (ältere Programmversion). " +
+          "Bitte neu importieren – dabei wird verschlüsselt – oder löschen."
+        : state.zustand === "gesperrt"
+          ? "🔒 Die Antragsdaten sind verschlüsselt. Zum Anzeigen bitte entsperren."
+          : formatStatus(state.status);
   antraegeStatusEl.title = status?.quelle_pfad ? `Quelle: ${status.quelle_pfad}` : "";
+
+  unlockBtn.hidden = state?.zustand !== "gesperrt";
+  deleteBtn.hidden = state?.zustand !== "unverschluesselt";
+  forgetBtn.hidden = state?.zustand !== "bereit";
+
   antraegeCheck.disabled = !status;
   if (!status) {
     antraegeCheck.checked = false;
     antraege.layer.setVisible(false);
+    updateBox.hidden = true;
   }
 
   // "Anträge" in "Suchen in" nur anbieten, wenn Daten da sind
@@ -330,8 +363,18 @@ function showAntraegeStatus(status: AntraegeStatus | null) {
   }
 }
 
+async function reloadDbState() {
+  try {
+    showDbState(await getStatus());
+  } catch (err) {
+    showDbState(null);
+    antraegeStatusEl.textContent = `Datenbank nicht lesbar: ${err}`;
+  }
+}
+
 /** Prüft, ob die Quelldatei (z. B. auf dem Netzlaufwerk) neuer ist, und zeigt ggf. den Hinweis */
 async function refreshUpdateHint() {
+  if (dbState?.zustand !== "bereit") return;
   try {
     const info = await checkForUpdate();
     updateBox.hidden = !info;
@@ -348,16 +391,7 @@ async function refreshUpdateHint() {
   }
 }
 
-getStatus()
-  .then((status) => {
-    showAntraegeStatus(status);
-    if (status) refreshUpdateHint();
-  })
-  .catch((err) => {
-    antraegeStatusEl.textContent = `Datenbank nicht lesbar: ${err}`;
-    antraegeCheck.disabled = true;
-  });
-
+reloadDbState().then(refreshUpdateHint);
 // Alle 15 Minuten erneut nachsehen
 setInterval(refreshUpdateHint, 15 * 60 * 1000);
 
@@ -371,14 +405,38 @@ function showProgress(p: ImportProgress) {
     (p.rows ? ` · ${p.rows.toLocaleString("de-DE")} Anträge` : "");
 }
 
+/**
+ * Führt `action` aus. Fehlt das Passwort oder ist es falsch, wird danach gefragt und
+ * erneut versucht. `undefined` = abgebrochen.
+ */
+async function withPassword<T>(
+  question: string,
+  password: string | null,
+  action: (password: string | null) => Promise<T>,
+): Promise<T | undefined> {
+  for (;;) {
+    try {
+      return await action(password);
+    } catch (err) {
+      if (!isPasswordError(err)) throw err;
+      const entered = await askPassword(
+        question,
+        err === ERR_PASSWORD_WRONG ? "Das Passwort ist falsch." : undefined,
+      );
+      if (entered === undefined) return undefined;
+      password = entered;
+    }
+  }
+}
+
 /** Gemeinsamer Ablauf für "Daten importieren" und "Jetzt aktualisieren" */
-async function runImport(action: () => Promise<AntraegeStatus | null>) {
+async function runImport(action: () => Promise<AntraegeStatus | undefined>) {
   importBtn.disabled = updateBtn.disabled = true;
   antraegeHintEl.textContent = "";
   try {
     const status = await action();
+    await reloadDbState();
     if (status) {
-      showAntraegeStatus(status);
       updateBox.hidden = true;
       antraegeCheck.checked = true;
       antraege.layer.setVisible(true);
@@ -387,22 +445,72 @@ async function runImport(action: () => Promise<AntraegeStatus | null>) {
         antraegeHintEl.textContent =
           `${status.ohne_geometrie.toLocaleString("de-DE")} Datensätze ohne Geometrie wurden nicht übernommen.`;
       }
-    } else {
-      // Dialog abgebrochen: alten Stand wieder anzeigen
-      showAntraegeStatus(await getStatus());
     }
   } catch (err) {
     console.error(err);
+    await reloadDbState();
     antraegeHintEl.textContent = `Import fehlgeschlagen: ${err}`;
-    showAntraegeStatus(await getStatus().catch(() => null));
   } finally {
     importBtn.disabled = updateBtn.disabled = false;
     importProgress.hidden = true;
   }
 }
 
-importBtn.addEventListener("click", () => runImport(() => importAntraege(showProgress)));
-updateBtn.addEventListener("click", () => runImport(() => updateAntraege(showProgress)));
+const DB_QUESTION = "Die Antragsdatenbank ist verschlüsselt. Bitte das Passwort eingeben.";
+
+importBtn.addEventListener("click", () =>
+  runImport(async () => {
+    const path = await pickFile();
+    if (!path) return undefined;
+
+    if (path.toLowerCase().endsWith(".sql")) {
+      // Dump: Passwort für die neue, verschlüsselte Datenbank festlegen
+      const password = await askNewPassword(dbState?.zustand === "bereit");
+      if (password === undefined) return undefined;
+      return importFile(path, password, showProgress);
+    }
+    // Fertige .db: erst mit dem gemerkten Passwort versuchen, sonst fragen
+    return withPassword(DB_QUESTION, null, (pw) => importFile(path, pw, showProgress));
+  }),
+);
+
+updateBtn.addEventListener("click", () =>
+  runImport(() => withPassword(DB_QUESTION, null, (pw) => updateAntraege(pw, showProgress))),
+);
+
+unlockBtn.addEventListener("click", async () => {
+  const status = await withPassword(DB_QUESTION, null, async (pw) => {
+    if (pw === null) throw "PASSWORT_NOETIG"; // erst nach Eingabe versuchen
+    return unlock(pw);
+  }).catch((err) => {
+    antraegeHintEl.textContent = `Entsperren fehlgeschlagen: ${err}`;
+    return undefined;
+  });
+  if (!status) return;
+  await reloadDbState();
+  antraegeCheck.checked = true;
+  antraege.layer.setVisible(true);
+  antraege.refresh();
+  refreshUpdateHint();
+});
+
+deleteBtn.addEventListener("click", async () => {
+  if (!confirm("Die unverschlüsselten Antragsdaten von diesem PC löschen?")) return;
+  try {
+    await deleteLocal();
+  } catch (err) {
+    antraegeHintEl.textContent = String(err);
+  }
+  antraege.refresh();
+  await reloadDbState();
+});
+
+forgetBtn.addEventListener("click", async () => {
+  if (!confirm("Gemerktes Passwort löschen? Beim nächsten Öffnen muss es neu eingegeben werden.")) return;
+  await forgetPassword();
+  antraege.refresh();
+  await reloadDbState();
+});
 
 // ---------- Versionsnummer im Titel ----------
 // Kommt aus src-tauri/tauri.conf.json ("version") – nur in der Desktop-App verfügbar
@@ -411,3 +519,6 @@ if (isTauri()) {
     .then((v) => (document.getElementById("app-version")!.textContent = `v${v}`))
     .catch((err) => console.error("Version nicht lesbar:", err));
 }
+
+// ---------- Programm-Updates (GitHub Releases) ----------
+checkAppUpdate();

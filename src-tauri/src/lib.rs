@@ -15,14 +15,22 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         // Plugin für Datei-Dialoge ("Speichern unter")
         .plugin(tauri_plugin_dialog::init())
-        // Gemeinsamer Zustand: verhindert parallele Importe
-        .manage(antraege::ImportState::default())
+        // Automatische Updates über GitHub Releases
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        // Neustart nach einem Update
+        .plugin(tauri_plugin_process::init())
+        // Gemeinsamer Zustand der Antragsdaten (offene Datenbank, Passwort, Import läuft)
+        .manage(antraege::AntraegeState::default())
         // Alle Commands, die das Frontend aufrufen darf
         .invoke_handler(tauri::generate_handler![
             export::export_table,
             export::save_binary,
             antraege::antraege_status,
-            antraege::import_antraege,
+            antraege::antraege_unlock,
+            antraege::antraege_forget_password,
+            antraege::antraege_delete_local,
+            antraege::antraege_pick_file,
+            antraege::antraege_import,
             antraege::antraege_in_extent,
             antraege::antrag_details,
             antraege::antraege_search,

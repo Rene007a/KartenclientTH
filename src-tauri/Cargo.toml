@@ -1,6 +1,6 @@
 [package]
 name = "kartenclient-th"
-version = "0.4.0"
+version = "0.5.0"
 description = "Kartenclient Thueringen (OpenLayers, EPSG:25832)"
 authors = ["you"]
 edition = "2024"
@@ -25,9 +25,12 @@ serde_json = "1"
 csv = "1.4.0"
 rust_xlsxwriter = "0.102.0"
 tauri-plugin-dialog = "2.8.4"
-rusqlite = { version = "0.41.1", features = ["bundled"] }
 base64 = "0.23.1"
 geo = "0.33.1"
+rusqlite = { version = "0.44.0", features = ["bundled-sqlcipher-vendored-openssl"] }
+tauri-plugin-updater = "2.14.1"
+tauri-plugin-process = "2.4.0"
+keyring = { version = "3", features = ["windows-native"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

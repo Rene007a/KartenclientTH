@@ -10,6 +10,10 @@
   <body>
     <aside id="sidebar">
       <h1>Kartenclient Thüringen <span id="app-version" class="app-version"></span></h1>
+      <div id="app-update" class="update-box" hidden>
+        <span id="app-update-text"></span>
+        <button id="app-update-btn" class="primary">Jetzt installieren</button>
+      </div>
 
       <section>
         <h2>Hintergrundkarte</h2>
@@ -41,6 +45,15 @@
         <button id="antraege-import" title="MariaDB-Dump (.sql) oder Antragsdatenbank (.db) einlesen">
           Daten importieren …
         </button>
+        <div class="tool-row antraege-extra">
+          <button id="antraege-unlock" hidden>🔒 Entsperren …</button>
+          <button id="antraege-delete" hidden title="Alte, unverschlüsselte Antragsdaten von diesem PC löschen">
+            Unverschlüsselte Daten löschen
+          </button>
+          <button id="antraege-forget" hidden title="Beim nächsten Start wird wieder nach dem Passwort gefragt">
+            Passwort auf diesem PC vergessen
+          </button>
+        </div>
         <div id="antraege-hint" class="hint"></div>
       </section>
 
@@ -89,5 +102,28 @@
         <div class="results-scroll"><table></table></div>
       </section>
     </main>
+    <!-- Passwortabfrage für die verschlüsselten Antragsdaten -->
+    <dialog id="pw-dialog">
+      <form id="pw-form" method="dialog">
+        <h3 id="pw-title"></h3>
+        <p id="pw-text" class="hint"></p>
+        <label class="field">
+          Passwort
+          <input type="password" id="pw-1" />
+        </label>
+        <label class="field" id="pw-2-row">
+          Passwort wiederholen
+          <input type="password" id="pw-2" autocomplete="new-password" />
+        </label>
+        <label class="pw-keep" id="pw-keep-row">
+          <input type="checkbox" id="pw-keep" /> Bisheriges Passwort beibehalten
+        </label>
+        <div id="pw-error" class="error"></div>
+        <div class="dialog-buttons">
+          <button type="button" id="pw-cancel">Abbrechen</button>
+          <button type="submit" id="pw-ok" class="primary">OK</button>
+        </div>
+      </form>
+    </dialog>
   </body>
 </html>

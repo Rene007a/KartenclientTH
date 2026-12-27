@@ -28,3 +28,6 @@ daten/
 *.sql
 *.sql.gz
 *.db
+
+# Signaturschluessel fuer Updates (liegt in %USERPROFILE%\.tauri, niemals committen)
+*.key

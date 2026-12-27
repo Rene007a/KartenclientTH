@@ -4,6 +4,8 @@
 //! - `antraege`        – alle Sachdaten (TEXT) + `geom` (WKB, EPSG:25832)
 //! - `antraege_rtree`  – räumlicher Index (Bounding Boxes) für schnelle Ausschnittsabfragen
 //! - `meta`            – Infos zum Import (Quelle, Datum, Anzahl)
+//!
+//! Die ganze Datei ist mit SQLCipher verschlüsselt (Passwort beim Öffnen nötig).
 
 use std::path::Path;
 
@@ -29,13 +31,40 @@ pub fn ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-/// Neue, leere Datenbank für den Import (schnelle Einstellungen, da sie neu aufgebaut wird)
-pub fn create(path: &Path, columns: &[String]) -> DbResult<Connection> {
+/// Setzt das Passwort für SQLCipher. Muss die erste Anweisung nach dem Öffnen sein.
+/// SQLCipher verschlüsselt damit die ganze Datei (AES-256); ohne Passwort ist sie unlesbar.
+fn apply_key(conn: &Connection, password: &str) -> DbResult<()> {
+    conn.pragma_update(None, "key", password)?;
+    // Erst ein Lesezugriff zeigt, ob das Passwort stimmt
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))?;
+    Ok(())
+}
+
+/// true, wenn der Fehler "falsches Passwort / keine (entschlüsselbare) Datenbank" bedeutet
+pub fn is_wrong_key(e: &rusqlite::Error) -> bool {
+    e.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase)
+}
+
+/// Unverschlüsselte SQLite-Dateien beginnen mit einem lesbaren Kopf, verschlüsselte nicht
+pub fn is_plaintext(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 16];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .map(|()| &head == b"SQLite format 3\0")
+        .unwrap_or(false)
+}
+
+/// Neue, leere, verschlüsselte Datenbank für den Import
+/// (schnelle Einstellungen, da sie ohnehin komplett neu aufgebaut wird)
+pub fn create(path: &Path, columns: &[String], password: &str) -> DbResult<Connection> {
     let conn = Connection::open(path)?;
+    apply_key(&conn, password)?;
     conn.execute_batch(
         "PRAGMA journal_mode = OFF;
-         PRAGMA synchronous = OFF;
-         PRAGMA page_size = 8192;",
+         PRAGMA synchronous = OFF;",
+        // Kein `page_size`: SQLCipher liest mit seiner Standard-Seitengröße –
+        // eine abweichende Größe beim Schreiben macht die Datei unlesbar.
     )?;
 
     let cols: String = columns.iter().map(|c| format!(", {} TEXT", ident(c))).collect();
@@ -61,8 +90,23 @@ fn get_meta(conn: &Connection, key: &str) -> DbResult<Option<String>> {
         .optional()
 }
 
-pub fn open_readonly(path: &Path) -> DbResult<Connection> {
-    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+pub fn open_readonly(path: &Path, password: &str) -> DbResult<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    apply_key(&conn, password)?;
+    Ok(conn)
+}
+
+/// Zum Schreiben öffnen (Datei muss existieren)
+pub fn open_rw(path: &Path, password: &str) -> DbResult<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    apply_key(&conn, password)?;
+    Ok(conn)
 }
 
 /// Prüft, ob eine Datei eine gültige Antragsdatenbank ist, und liefert ihren Stand

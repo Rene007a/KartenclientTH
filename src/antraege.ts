@@ -150,32 +150,75 @@ export class AntraegeLayer {
 
 // ---------- Rust-Befehle ----------
 
-export async function getStatus(): Promise<AntraegeStatus | null> {
+/** Zustand der lokalen Datenbank (siehe Rust: `DbState`) */
+export type DbState =
+  | { zustand: "keine" }
+  | { zustand: "unverschluesselt" }
+  | { zustand: "gesperrt" }
+  | { zustand: "bereit"; status: AntraegeStatus };
+
+/** Fehlercodes aus Rust */
+export const ERR_PASSWORD_NEEDED = "PASSWORT_NOETIG";
+export const ERR_PASSWORD_WRONG = "PASSWORT_FALSCH";
+export const MIN_PASSWORD_LEN = 8;
+
+export function isPasswordError(err: unknown) {
+  return err === ERR_PASSWORD_NEEDED || err === ERR_PASSWORD_WRONG;
+}
+
+export async function getStatus(): Promise<DbState | null> {
   if (!isTauri()) return null;
-  return invoke<AntraegeStatus | null>("antraege_status");
+  return invoke<DbState>("antraege_status");
+}
+
+/** Entsperrt die Datenbank; das Passwort wird auf diesem PC gemerkt */
+export function unlock(password: string) {
+  return invoke<AntraegeStatus>("antraege_unlock", { password });
+}
+
+/** Gemerktes Passwort auf diesem PC löschen */
+export function forgetPassword() {
+  return invoke<void>("antraege_forget_password");
+}
+
+/** Lokale Datenbank löschen (z. B. alte, unverschlüsselte Datei) */
+export function deleteLocal() {
+  return invoke<void>("antraege_delete_local");
+}
+
+/** Dateiauswahl (.sql oder .db). `null` = abgebrochen */
+export function pickFile() {
+  if (!isTauri()) throw new Error("Der Import funktioniert nur in der Desktop-App.");
+  return invoke<string | null>("antraege_pick_file");
 }
 
 /** Ruft einen Import-Befehl auf und leitet die Fortschrittsmeldungen weiter */
-async function withProgress<T>(command: string, onProgress: (p: ImportProgress) => void) {
-  if (!isTauri()) throw new Error("Der Import funktioniert nur in der Desktop-App.");
+async function withProgress<T>(
+  command: string,
+  args: Record<string, unknown>,
+  onProgress: (p: ImportProgress) => void,
+) {
   const unlisten = await listen<ImportProgress>("antraege-import-progress", (e) =>
     onProgress(e.payload),
   );
   try {
-    return await invoke<T>(command);
+    return await invoke<T>(command, args);
   } finally {
     unlisten();
   }
 }
 
-/** Öffnet den Dateidialog und importiert. `null` = abgebrochen. */
-export function importAntraege(onProgress: (p: ImportProgress) => void) {
-  return withProgress<AntraegeStatus | null>("import_antraege", onProgress);
+/**
+ * Importiert eine Datei. `password`: neues Passwort (.sql) bzw. Passwort der Datei (.db);
+ * `null` = bisheriges Passwort verwenden.
+ */
+export function importFile(path: string, password: string | null, onProgress: (p: ImportProgress) => void) {
+  return withProgress<AntraegeStatus>("antraege_import", { path, password }, onProgress);
 }
 
 /** Importiert erneut aus der zuletzt verwendeten Quelldatei */
-export function updateAntraege(onProgress: (p: ImportProgress) => void) {
-  return withProgress<AntraegeStatus>("antraege_update", onProgress);
+export function updateAntraege(password: string | null, onProgress: (p: ImportProgress) => void) {
+  return withProgress<AntraegeStatus>("antraege_update", { password }, onProgress);
 }
 
 export interface UpdateInfo {
